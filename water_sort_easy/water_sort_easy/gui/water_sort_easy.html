@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Water Sort Puzzle (Easy) - CSE 207</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; padding: 30px 16px;
+    font-family: "Segoe UI", Arial, sans-serif;
+    background: linear-gradient(135deg, #36d1dc 0%, #5b86e5 100%);
+    color: #2d3748; text-align: center;
+  }
+  h1 { color: #fff; margin: 0 0 4px; font-size: 34px; }
+  .sub { color: #e6fffa; margin-bottom: 24px; }
+  .card {
+    background: #fff; border-radius: 18px; padding: 22px;
+    max-width: 640px; margin: 0 auto 20px;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.18);
+  }
+  .tubes { display: flex; justify-content: center; gap: 20px; flex-wrap: wrap; padding: 20px 0 10px; }
+  .tube {
+    width: 66px; height: 240px; cursor: pointer;
+    border: 4px solid #cbd5e0; border-top: none;
+    border-radius: 0 0 38px 38px;
+    display: flex; flex-direction: column-reverse; overflow: hidden;
+    background: #f7fafc; transition: transform 0.2s, border-color 0.2s;
+  }
+  .tube:hover { border-color: #5b86e5; }
+  .tube.selected { border-color: #f6ad55; transform: translateY(-16px); }
+  .layer { width: 100%; transition: background 0.3s; }
+  .layer.filled { box-shadow: inset 0 -2px 0 rgba(0,0,0,0.12); }
+  .label { margin-top: 6px; color: #718096; font-size: 14px; }
+
+  .btns { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; margin-top: 10px; }
+  button {
+    padding: 11px 20px; border: none; border-radius: 10px;
+    font-size: 15px; color: #fff; cursor: pointer; background: #5b86e5;
+    transition: transform 0.1s, background 0.2s;
+  }
+  button:hover { background: #4a72d1; }
+  button:active { transform: scale(0.96); }
+  button.green { background: #48bb78; }
+  button.green:hover { background: #38a169; }
+  button:disabled { background: #cbd5e0; cursor: not-allowed; }
+
+  #status { margin: 10px auto 0; font-size: 18px; min-height: 26px; max-width: 640px; font-weight: bold; }
+  #status.ok { color: #276749; }
+  #status.bad { color: #c53030; }
+
+  #log {
+    text-align: left; max-width: 640px; margin: 14px auto 0; font-family: Consolas, monospace;
+    font-size: 14px; max-height: 160px; overflow-y: auto; background: #edf2f7;
+    padding: 10px 14px; border-radius: 10px; list-style: none;
+  }
+  #log li { padding: 3px 0; }
+  .legend { font-size: 13px; color: #718096; margin-top: 8px; }
+</style>
+</head>
+<body>
+<h1>Water Sort Puzzle</h1>
+<div class="sub">Easy version: 6 tubes, 4 colors, up to 4 liquids per tube</div>
+
+<div class="card">
+  <div class="tubes" id="tubes"></div>
+  <div id="status"></div>
+  <div class="btns">
+    <button onclick="newGame()">New Game</button>
+    <button class="green" onclick="solveGame()">Solve (DFS)</button>
+    <button class="green" onclick="playSolution()">Play Solution</button>
+  </div>
+  <div class="legend">Click a tube to select it, then click another tube to pour.</div>
+</div>
+
+<ul id="log" class="card" style="display:none"></ul>
+
+<script>
+// ---------- Config (must match the C++ version) ----------
+const NUM_TUBES = 6;
+const CAPACITY = 4;
+const COLORS = ['#ff6b6b', '#48bb78', '#4299e1', '#ecc94b'];   // R, G, B, Y
+const COLOR_NAMES = ['R', 'G', 'B', 'Y'];
+const NUM_COLORS = COLORS.length;
+
+// ---------- State ----------
+// state[t] = array of color indexes, bottom to top
+let state = [];
+let selected = null;
+let solution = [];
+let animTimer = null;
+let busy = false;
+
+// ---------- Stack helpers ----------
+const topColor = t => t[t.length - 1];
+function topBlock(t) {
+  if (t.length === 0) return 0;
+  let k = 0;
+  for (let i = t.length - 1; i >= 0 && t[i] === topColor(t); i--) k++;
+  return k;
+}
+const isUniform = t => t.length === 0 || topBlock(t) === t.length;
+
+function canPour(s, from, to) {
+  if (from === to) return false;
+  if (s[from].length === 0) return false;
+  if (s[to].length === CAPACITY) return false;
+  if (s[to].length > 0 && topColor(s[to]) !== topColor(s[from])) return false;
+  if (CAPACITY - s[to].length < topBlock(s[from])) return false;  // not enough space
+  return true;
+}
+
+function doPour(s, from, to) {
+  const c = topColor(s[from]);
+  const amt = topBlock(s[from]);   // canPour already checked the space
+  for (let i = 0; i < amt; i++) s[to].push(s[from].pop());
+  return { from, to, amount: amt, color: c };
+}
+
+function undoPour(s, m) {
+  for (let i = 0; i < m.amount; i++) s[m.from].push(s[m.to].pop());
+}
+
+function isSolved(s) {
+  const used = new Set();
+  for (const t of s) {
+    if (t.length === 0) continue;
+    if (!isUniform(t)) return false;
+    const c = topColor(t);
+    if (used.has(c)) return false;
+    used.add(c);
+  }
+  return true;
+}
+
+function encode(s) { return s.map(t => t.join('')).join('|'); }
+
+// ---------- DFS + Backtracking ----------
+function solve(s, visited, path) {
+  if (isSolved(s)) return true;
+  const key = encode(s);
+  if (visited.has(key)) return false;
+  visited.add(key);
+
+  for (let i = 0; i < NUM_TUBES; i++) {
+    for (let j = 0; j < NUM_TUBES; j++) {
+      if (!canPour(s, i, j)) continue;
+      const m = doPour(s, i, j);
+      path.push(m);
+      if (solve(s, visited, path)) return true;
+      path.pop();
+      undoPour(s, m);
+    }
+  }
+  return false;
+}
+
+// ---------- Game ----------
+function newGame() {
+  stopAnim();
+  const liquids = [];
+  for (let c = 0; c < NUM_COLORS; c++)
+    for (let k = 0; k < CAPACITY; k++) liquids.push(c);
+  for (let i = liquids.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [liquids[i], liquids[j]] = [liquids[j], liquids[i]];
+  }
+  state = Array.from({ length: NUM_TUBES }, () => []);
+  for (let t = 0; t < NUM_COLORS; t++)
+    for (let k = 0; k < CAPACITY; k++) state[t].push(liquids[t * CAPACITY + k]);
+
+  selected = null;
+  solution = [];
+  $('log').innerHTML = '';
+  setStatus('New game. Click a tube, then click another tube to pour.', '');
+  render();
+}
+
+function onTubeClick(idx) {
+  if (busy) return;
+  if (selected === null) {
+    if (state[idx].length === 0) return;
+    selected = idx;
+    render();
+    return;
+  }
+  if (selected === idx) { selected = null; render(); return; }
+
+  if (canPour(state, selected, idx)) {
+    const m = doPour(state, selected, idx);
+    addLog(`Tube ${selected} -> Tube ${idx} (${COLOR_NAMES[m.color]} x${m.amount})`);
+    selected = null;
+    render();
+    if (isSolved(state)) setStatus('Well done! Puzzle solved!', 'ok');
+  } else {
+    setStatus('This pour is not allowed.', 'bad');
+    selected = null;
+    render();
+  }
+}
+
+// ---------- Solve & Play ----------
+function solveGame() {
+  stopAnim();
+  const copy = state.map(t => [...t]);
+  const path = [];
+  if (!solve(copy, new Set(), path)) {
+    setStatus('This state cannot be solved.', 'bad');
+    solution = [];
+    return;
+  }
+  solution = path;
+  $('log').innerHTML = '';
+  path.forEach((m, i) => addLog(`Step ${i + 1}: Tube ${m.from} -> Tube ${m.to} (${COLOR_NAMES[m.color]} x${m.amount})`));
+  setStatus(`Solution found: ${path.length} moves. Press Play Solution.`, 'ok');
+}
+
+function playSolution() {
+  if (!solution.length) { setStatus('Press Solve (DFS) first.', 'bad'); return; }
+  stopAnim();
+  busy = true;
+  // start the replay from the original state
+  const startState = state.map(t => [...t]);
+  let i = 0;
+  const step = () => {
+    if (i >= solution.length) {
+      busy = false;
+      setStatus(isSolved(state) ? 'Well done! Puzzle solved!' : 'Animation finished.', isSolved(state) ? 'ok' : 'bad');
+      return;
+    }
+    const m = solution[i++];
+    doPour(state, m.from, m.to);
+    selected = null;
+    render();
+    animTimer = setTimeout(step, 700);
+  };
+  // restore the starting state before replaying
+  state = startState;
+  step();
+}
+
+function stopAnim() {
+  if (animTimer) clearTimeout(animTimer);
+  animTimer = null;
+  busy = false;
+}
+
+// ---------- Render ----------
+function render() {
+  const wrap = $('tubes');
+  wrap.innerHTML = '';
+  state.forEach((t, idx) => {
+    const tube = document.createElement('div');
+    tube.className = 'tube' + (selected === idx ? ' selected' : '');
+    tube.onclick = () => onTubeClick(idx);
+    for (let lvl = 0; lvl < CAPACITY; lvl++) {
+      const layer = document.createElement('div');
+      layer.className = 'layer' + (lvl < t.length ? ' filled' : '');
+      layer.style.height = (100 / CAPACITY) + '%';
+      layer.style.background = lvl < t.length ? COLORS[t[lvl]] : 'transparent';
+      tube.appendChild(layer);
+    }
+    const wrapper = document.createElement('div');
+    wrapper.appendChild(tube);
+    const label = document.createElement('div');
+    label.className = 'label';
+    label.textContent = 'T' + idx;
+    wrapper.appendChild(label);
+    wrap.appendChild(wrapper);
+  });
+}
+
+function setStatus(msg, type) {
+  const s = $('status');
+  s.textContent = msg;
+  s.className = type || '';
+}
+
+function addLog(msg) {
+  const log = $('log');
+  log.style.display = 'block';
+  const li = document.createElement('li');
+  li.textContent = msg;
+  log.appendChild(li);
+  log.scrollTop = log.scrollHeight;
+}
+
+function $(id) { return document.getElementById(id); }
+
+newGame();
+</script>
+</body>
+</html>
